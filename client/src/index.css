@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@theme {
+  --color-base: #08090d;
+  --color-surface: #101218;
+  --color-surface-elevated: #15171f;
+  --color-border: #23252f;
+  --color-border-strong: #363946;
+  --color-accent: #6d6af8;
+  --color-accent-hover: #7d7bfa;
+  --color-accent-soft: #6d6af81a;
+  --color-ink: #e7e8ee;
+  --color-ink-muted: #9294a3;
+  --color-ink-subtle: #5c5e6b;
+
+  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+}
+
+body {
+  background: var(--color-base);
+  color: var(--color-ink);
+}
+
+@keyframes message-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-message-in {
+  animation: message-in 0.22s ease-out;
+}
+
+/* Seamless background drift: shifts by exactly one tile, so the loop
+   point is visually identical to the start — no jump on repeat. */
+@keyframes wallpaper-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: calc(var(--tile-size) * -1) calc(var(--tile-size) * -1);
+  }
+}
+
+.animate-wallpaper {
+  animation: wallpaper-drift 32s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-wallpaper {
+    animation: none;
+  }
+}
