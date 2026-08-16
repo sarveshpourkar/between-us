@@ -469,16 +469,13 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
       </header>
 
       <div className="relative flex-1 min-h-0">
-        {/* Wallpaper: sits behind the scrolling messages only, never behind
-            header/composer. Deliberately bright against the app's dark
-            chrome — a premium "canvas" for the conversation — but bubbles
-            are fully opaque, so their own contrast is unaffected. */}
+        {/* Wallpaper: sits behind the scrolling messages only, never behind header/composer */}
         <div
           aria-hidden="true"
           className="absolute inset-0 pointer-events-none"
           style={{
-            backgroundColor: 'var(--color-chat-canvas)',
-            backgroundImage: `radial-gradient(ellipse 55% 45% at 22% 12%, rgba(109,106,248,0.10), transparent 65%), url(${wallpaperUrl})`,
+            backgroundColor: 'var(--color-base)',
+            backgroundImage: `radial-gradient(ellipse 55% 45% at 22% 12%, rgba(109,106,248,0.07), transparent 65%), url(${wallpaperUrl})`,
             backgroundRepeat: 'no-repeat, repeat',
             backgroundPosition: 'top left, top left',
             backgroundSize: 'cover, clamp(220px, 32vw, 380px)',
@@ -488,7 +485,7 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
         <div className="absolute inset-0 overflow-y-auto px-3 sm:px-4 py-4 space-y-1.5">
           {messages.length === 0 && !peerName && (
             <div className="h-full flex items-center justify-center text-center px-6">
-              <p className="text-sm text-slate-600">
+              <p className="text-sm text-ink-muted">
                 You're in the room.
                 <br />
                 Waiting for someone to join…
@@ -499,7 +496,7 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
           {messages.map((m, i) => {
             if (m.kind === 'system') {
               return (
-                <div key={m.id} className="text-center text-xs text-slate-500 my-3 animate-message-in">
+                <div key={m.id} className="text-center text-xs text-ink-subtle my-3 animate-message-in">
                   {m.text}
                 </div>
               )
@@ -508,19 +505,15 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
             const prev = messages[i - 1]
             const showSenderLabel = !m.mine && (!prev || prev.kind !== 'message' || prev.mine)
 
-            // These reply buttons sit directly on the bright chat canvas
-            // (not inside an opaque bubble), so — unlike the rest of the
-            // app's icon buttons — they need light-background-appropriate
-            // colors rather than the dark-theme `text-ink`/`white/5` hover.
             const replyButtonClasses =
-              'p-1.5 rounded-lg text-slate-500 opacity-60 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 hover:text-slate-800 hover:bg-black/5 transition cursor-pointer shrink-0'
+              'p-1.5 rounded-lg text-ink-subtle opacity-60 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 hover:text-ink hover:bg-white/5 transition cursor-pointer shrink-0'
 
             return (
               <div key={m.id} id={`message-${m.id}`} className="animate-message-in">
                 {showSenderLabel && (
                   <div className="flex items-center gap-1.5 mb-1 mt-2">
                     <Avatar name={m.senderName} size="h-5 w-5 text-[9px]" />
-                    <span className="text-xs text-slate-600">{m.senderName}</span>
+                    <span className="text-xs text-ink-muted">{m.senderName}</span>
                   </div>
                 )}
                 <div className={`group flex items-end gap-1 ${m.mine ? 'justify-end' : 'justify-start'}`}>

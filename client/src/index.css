@@ -13,13 +13,6 @@
   --color-ink-muted: #9294a3;
   --color-ink-subtle: #5c5e6b;
 
-  /* Bright, neutral backdrop for the chat conversation surface only — the
-     rest of the app stays on the dark theme. Message bubbles are fully
-     opaque, so this never touches their contrast; it just gives the
-     scrollable message area a visible, premium "canvas" instead of
-     nearly-black. */
-  --color-chat-canvas: #eef0f6;
-
   --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
 }
 

@@ -36,42 +36,43 @@
     </symbol>
   </defs>
 
-  <!-- Majority pattern: muted blue-gray. Opacity tuned for a bright canvas
-       (this SVG sits on a light backdrop, not the app's dark base) so the
-       texture actually reads instead of disappearing into near-black. -->
+  <!-- Majority pattern: muted blue-gray on the app's dark base. Opacity
+       tuned to sit clearly above the original (near-invisible on
+       near-black) while staying subtle/premium — the pattern brightens,
+       the canvas stays dark. -->
   <g color="#8891ab">
-    <use href="#bubble" x="30" y="52" opacity="0.14" transform="rotate(-8 47 65)"/>
-    <use href="#ring" x="132" y="34" opacity="0.12"/>
-    <use href="#plane" x="222" y="64" opacity="0.09" transform="rotate(15 236 78)"/>
-    <use href="#dots3" x="332" y="46" opacity="0.12" transform="rotate(-5 346 54)"/>
-    <use href="#diamond" x="84" y="134" opacity="0.10" transform="rotate(10 94 144)"/>
-    <use href="#arc" x="182" y="152" opacity="0.09" transform="rotate(-30 192 162)"/>
-    <use href="#ring" x="54" y="222" opacity="0.12"/>
-    <use href="#dots3" x="252" y="252" opacity="0.10" transform="rotate(8 266 260)"/>
-    <use href="#plane" x="372" y="212" opacity="0.09" transform="rotate(-20 386 226)"/>
-    <use href="#diamond" x="432" y="270" opacity="0.10" transform="rotate(-15 442 280)"/>
-    <use href="#bubble" x="22" y="322" opacity="0.14" transform="rotate(10 42 337)"/>
-    <use href="#ring" x="214" y="312" opacity="0.09"/>
-    <use href="#arc" x="304" y="342" opacity="0.10" transform="rotate(45 314 352)"/>
-    <use href="#dots3" x="52" y="402" opacity="0.12"/>
-    <use href="#bubble" x="164" y="392" opacity="0.14" transform="rotate(-12 184 407)"/>
-    <use href="#diamond" x="254" y="422" opacity="0.09" transform="rotate(20 264 432)"/>
-    <use href="#ring" x="344" y="412" opacity="0.12"/>
-    <use href="#plane" x="432" y="392" opacity="0.09" transform="rotate(10 446 406)"/>
-    <use href="#nodeLink" x="12" y="112" opacity="0.09" transform="rotate(30 24 121)"/>
-    <use href="#arc" x="452" y="42" opacity="0.09" transform="rotate(-60 462 52)"/>
-    <use href="#dots3" x="392" y="172" opacity="0.10" transform="rotate(15 406 180)"/>
-    <use href="#bubble" x="202" y="12" opacity="0.13" transform="rotate(5 222 27)"/>
-    <use href="#diamond" x="362" y="4" opacity="0.09" transform="rotate(30 372 14)"/>
-    <use href="#ring" x="4" y="392" opacity="0.10"/>
+    <use href="#bubble" x="30" y="52" opacity="0.12" transform="rotate(-8 47 65)"/>
+    <use href="#ring" x="132" y="34" opacity="0.10"/>
+    <use href="#plane" x="222" y="64" opacity="0.08" transform="rotate(15 236 78)"/>
+    <use href="#dots3" x="332" y="46" opacity="0.10" transform="rotate(-5 346 54)"/>
+    <use href="#diamond" x="84" y="134" opacity="0.09" transform="rotate(10 94 144)"/>
+    <use href="#arc" x="182" y="152" opacity="0.08" transform="rotate(-30 192 162)"/>
+    <use href="#ring" x="54" y="222" opacity="0.10"/>
+    <use href="#dots3" x="252" y="252" opacity="0.09" transform="rotate(8 266 260)"/>
+    <use href="#plane" x="372" y="212" opacity="0.08" transform="rotate(-20 386 226)"/>
+    <use href="#diamond" x="432" y="270" opacity="0.09" transform="rotate(-15 442 280)"/>
+    <use href="#bubble" x="22" y="322" opacity="0.12" transform="rotate(10 42 337)"/>
+    <use href="#ring" x="214" y="312" opacity="0.08"/>
+    <use href="#arc" x="304" y="342" opacity="0.09" transform="rotate(45 314 352)"/>
+    <use href="#dots3" x="52" y="402" opacity="0.10"/>
+    <use href="#bubble" x="164" y="392" opacity="0.12" transform="rotate(-12 184 407)"/>
+    <use href="#diamond" x="254" y="422" opacity="0.08" transform="rotate(20 264 432)"/>
+    <use href="#ring" x="344" y="412" opacity="0.10"/>
+    <use href="#plane" x="432" y="392" opacity="0.08" transform="rotate(10 446 406)"/>
+    <use href="#nodeLink" x="12" y="112" opacity="0.08" transform="rotate(30 24 121)"/>
+    <use href="#arc" x="452" y="42" opacity="0.08" transform="rotate(-60 462 52)"/>
+    <use href="#dots3" x="392" y="172" opacity="0.09" transform="rotate(15 406 180)"/>
+    <use href="#bubble" x="202" y="12" opacity="0.11" transform="rotate(5 222 27)"/>
+    <use href="#diamond" x="362" y="4" opacity="0.08" transform="rotate(30 372 14)"/>
+    <use href="#ring" x="4" y="392" opacity="0.09"/>
   </g>
 
   <!-- Occasional indigo accents, matching the theme -->
   <g color="#7c6bf5">
-    <use href="#bubble" x="292" y="142" opacity="0.12" transform="rotate(6 309 157)"/>
-    <use href="#abstractU" x="146" y="232" opacity="0.10" transform="rotate(12 156 245)"/>
-    <use href="#nodeLink" x="122" y="332" opacity="0.12" transform="rotate(-10 134 341)"/>
-    <use href="#abstractB" x="392" y="332" opacity="0.12" transform="rotate(-8 402 346)"/>
-    <use href="#abstractU" x="312" y="452" opacity="0.09" transform="rotate(-20 322 465)"/>
+    <use href="#bubble" x="292" y="142" opacity="0.10" transform="rotate(6 309 157)"/>
+    <use href="#abstractU" x="146" y="232" opacity="0.09" transform="rotate(12 156 245)"/>
+    <use href="#nodeLink" x="122" y="332" opacity="0.10" transform="rotate(-10 134 341)"/>
+    <use href="#abstractB" x="392" y="332" opacity="0.10" transform="rotate(-8 402 346)"/>
+    <use href="#abstractU" x="312" y="452" opacity="0.08" transform="rotate(-20 322 465)"/>
   </g>
 </svg>
