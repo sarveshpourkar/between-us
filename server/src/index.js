@@ -24,6 +24,8 @@ const io = new Server(httpServer, {
 const MAX_PARTICIPANTS = 2
 const MAX_MESSAGE_LENGTH = 2000
 const MAX_NAME_LENGTH = 30
+// Reply previews are a short quote of the original, not the whole message.
+const MAX_REPLY_PREVIEW_LENGTH = 160
 // Uppercase letters/digits, excluding easily-confused characters (0/O, 1/I).
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const ROOM_CODE_LENGTH = 6
@@ -35,9 +37,11 @@ const ROOM_CODE_LENGTH = 6
 // transient drop would immediately (and wrongly) evict the participant.
 const RECONNECT_GRACE_MS = 20_000
 
-// roomCode -> Map<clientId, { name, socketId, connected, leaveTimer }>
+// roomCode -> Map<clientId, { name, socketId, connected, leaveTimer, lastReadMessageId }>
 // Keyed by clientId (a stable per-tab id supplied by the client) rather
 // than socket.id, so a reconnecting client can be reunited with its seat.
+// `lastReadMessageId` is this participant's own read progress — the id of
+// the most recent message (sent by the *other* participant) they've seen.
 const rooms = new Map()
 // clientId -> roomCode, kept in sync with `rooms` for O(1) reconnect lookups.
 const clientRooms = new Map()
@@ -65,6 +69,20 @@ function sanitizeName(rawName) {
 function getClientId(socket) {
   const raw = socket.handshake.auth?.clientId
   return typeof raw === 'string' && raw.trim() ? raw.trim() : socket.id
+}
+
+// The server never stores message history, so it can't verify a `replyTo`
+// actually points at a real prior message — it just passes through
+// whatever shape the client sent, sanitized for type/length safety.
+function sanitizeReplyTo(raw) {
+  if (!raw || typeof raw !== 'object') return null
+
+  const messageId = typeof raw.messageId === 'string' ? raw.messageId.trim() : ''
+  const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, MAX_REPLY_PREVIEW_LENGTH) : ''
+  if (!messageId || !text) return null
+
+  const senderName = typeof raw.senderName === 'string' ? raw.senderName.trim().slice(0, MAX_NAME_LENGTH) : ''
+  return { messageId, senderName: senderName || 'Unknown', text }
 }
 
 function otherParticipant(participants, clientId) {
@@ -131,6 +149,10 @@ io.on('connection', (socket) => {
     socket.emit('room:synced', {
       roomCode: existingRoomCode,
       peerName: peer?.name ?? null,
+      // Lets a reconnecting sender immediately learn whether the peer had
+      // already read their messages while they were disconnected, without
+      // waiting for a fresh live `message:seen` event.
+      peerLastReadMessageId: peer?.lastReadMessageId ?? null,
     })
   }
 
@@ -144,7 +166,12 @@ io.on('connection', (socket) => {
     const roomCode = generateRoomCode()
     rooms.set(
       roomCode,
-      new Map([[clientId, { name: validName, socketId: socket.id, connected: true, leaveTimer: null }]])
+      new Map([
+        [
+          clientId,
+          { name: validName, socketId: socket.id, connected: true, leaveTimer: null, lastReadMessageId: null },
+        ],
+      ])
     )
     clientRooms.set(clientId, roomCode)
     socket.join(roomCode)
@@ -174,7 +201,13 @@ io.on('connection', (socket) => {
 
     const peer = otherParticipant(participants, clientId)
 
-    participants.set(clientId, { name: validName, socketId: socket.id, connected: true, leaveTimer: null })
+    participants.set(clientId, {
+      name: validName,
+      socketId: socket.id,
+      connected: true,
+      leaveTimer: null,
+      lastReadMessageId: null,
+    })
     clientRooms.set(clientId, code)
     socket.join(code)
     socket.data.roomCode = code
@@ -190,14 +223,16 @@ io.on('connection', (socket) => {
     callback?.({ ok: true })
   })
 
-  socket.on('message:send', (text, callback) => {
+  // Accepts either a plain string (legacy shape) or `{ text, replyTo }`.
+  socket.on('message:send', (payload, callback) => {
     const roomCode = socket.data.roomCode
     if (!roomCode || !rooms.get(roomCode)?.has(clientId)) {
       callback?.({ ok: false, error: 'You are not in a room.' })
       return
     }
 
-    const trimmed = String(text ?? '').trim()
+    const rawText = typeof payload === 'string' ? payload : payload?.text
+    const trimmed = String(rawText ?? '').trim()
     if (!trimmed) {
       callback?.({ ok: false, error: 'Message cannot be empty.' })
       return
@@ -213,15 +248,56 @@ io.on('connection', (socket) => {
       senderId: socket.id,
       senderName: socket.data.name,
       timestamp: Date.now(),
+      replyTo: sanitizeReplyTo(payload?.replyTo),
     }
 
     socket.to(roomCode).emit('message:receive', message)
     callback?.({ ok: true, message })
   })
 
+  // Marks a message (sent by the other participant) as read by this one,
+  // and lets the sender know via `message:seen`. The client is responsible
+  // for only calling this for messages it didn't send itself.
+  socket.on('message:read', (payload) => {
+    const roomCode = socket.data.roomCode
+    if (!roomCode) return
+
+    const participants = rooms.get(roomCode)
+    const participant = participants?.get(clientId)
+    if (!participant) return
+
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId.trim() : ''
+    if (!messageId || participant.lastReadMessageId === messageId) return
+
+    participant.lastReadMessageId = messageId
+    socket.to(roomCode).emit('message:seen', { messageId })
+  })
+
+  // Typing indicator — purely a transient UI signal, so unlike room/message
+  // state there is nothing to store: just validate the sender is actually
+  // in a room, then relay to whoever else is in it.
+  socket.on('typing:start', () => {
+    const roomCode = socket.data.roomCode
+    if (!roomCode || !rooms.get(roomCode)?.has(clientId)) return
+    socket.to(roomCode).emit('typing:start')
+  })
+
+  socket.on('typing:stop', () => {
+    const roomCode = socket.data.roomCode
+    if (!roomCode || !rooms.get(roomCode)?.has(clientId)) return
+    socket.to(roomCode).emit('typing:stop')
+  })
+
   socket.on('disconnect', () => {
     const roomCode = socket.data.roomCode
     if (!roomCode) return
+
+    // Whatever else happens (reconnect grace period, etc.), a dropped
+    // connection can no longer be "typing" — tell the peer right away so
+    // the indicator never gets stuck on a disconnect. `io.to` (not
+    // `socket.to`) since this socket has already left the room by the time
+    // 'disconnect' fires.
+    io.to(roomCode).emit('typing:stop')
 
     const participants = rooms.get(roomCode)
     const participant = participants?.get(clientId)
