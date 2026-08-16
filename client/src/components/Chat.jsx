@@ -101,6 +101,9 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   const [peerName, setPeerName] = useState(initialPeerName)
   const [text, setText] = useState('')
   const [connected, setConnected] = useState(socket.connected)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [copied, setCopied] = useState(false)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const bottomRef = useRef(null)
@@ -108,8 +111,15 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   const emojiWrapperRef = useRef(null)
 
   useEffect(() => {
-    const handleConnect = () => setConnected(true)
-    const handleDisconnect = () => setConnected(false)
+    const handleConnect = () => {
+      setConnected(true)
+      setReconnecting(false)
+    }
+    const handleDisconnect = () => {
+      setConnected(false)
+    }
+    const handleReconnectAttempt = () => setReconnecting(true)
+    const handleReconnectFailed = () => setReconnecting(false)
 
     const handleReceive = (message) => {
       setMessages((prev) => [...prev, { ...message, kind: 'message' }])
@@ -125,18 +135,32 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
       setMessages((prev) => [...prev, systemMessage(`${name} left the room.`)])
     }
 
+    // Fired only after a genuine reconnect where the server reattached us
+    // to our existing room seat (see server's `room:synced`). Never fires
+    // on the very first connection, since no room session exists yet then.
+    const handleSynced = ({ peerName: syncedPeerName }) => {
+      setPeerName(syncedPeerName)
+      setMessages((prev) => [...prev, systemMessage('Reconnected.')])
+    }
+
     socket.on('connect', handleConnect)
     socket.on('disconnect', handleDisconnect)
+    socket.io.on('reconnect_attempt', handleReconnectAttempt)
+    socket.io.on('reconnect_failed', handleReconnectFailed)
     socket.on('message:receive', handleReceive)
     socket.on('room:participant-joined', handleParticipantJoined)
     socket.on('room:participant-left', handleParticipantLeft)
+    socket.on('room:synced', handleSynced)
 
     return () => {
       socket.off('connect', handleConnect)
       socket.off('disconnect', handleDisconnect)
+      socket.io.off('reconnect_attempt', handleReconnectAttempt)
+      socket.io.off('reconnect_failed', handleReconnectFailed)
       socket.off('message:receive', handleReceive)
       socket.off('room:participant-joined', handleParticipantJoined)
       socket.off('room:participant-left', handleParticipantLeft)
+      socket.off('room:synced', handleSynced)
     }
   }, [])
 
@@ -184,12 +208,31 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   const sendMessage = (e) => {
     e.preventDefault()
     const trimmed = text.trim()
-    if (!trimmed) return
+    if (!trimmed || sending) return
 
-    socket.emit('message:send', trimmed, (res) => {
+    if (!socket.connected) {
+      setSendError("You're offline — reconnecting…")
+      return
+    }
+
+    setSending(true)
+    setSendError('')
+
+    // `.timeout()` makes the ack callback fire with an error if the server
+    // never responds (e.g. the connection drops mid-send) instead of
+    // waiting forever — this is what used to make Send silently hang.
+    socket.timeout(8000).emit('message:send', trimmed, (err, res) => {
+      setSending(false)
+
+      if (err) {
+        setSendError('Message failed to send. Check your connection and try again.')
+        return
+      }
       if (res.ok) {
         setMessages((prev) => [...prev, { ...res.message, kind: 'message', mine: true }])
         setText('')
+      } else {
+        setSendError(res.error || 'Message failed to send.')
       }
     })
   }
@@ -241,8 +284,10 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
             {copied ? <CheckIcon /> : <CopyIcon />}
           </button>
           <span
-            className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-red-400'}`}
-            title={connected ? 'Connected' : 'Disconnected'}
+            className={`h-1.5 w-1.5 rounded-full ${
+              connected ? 'bg-emerald-400' : reconnecting ? 'bg-amber-400' : 'bg-red-400'
+            }`}
+            title={connected ? 'Connected' : reconnecting ? 'Reconnecting…' : 'Disconnected'}
           />
         </div>
       </header>
@@ -313,6 +358,10 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
         </div>
       </div>
 
+      {sendError && (
+        <p className="px-3 sm:px-4 pt-2 text-xs text-red-400 text-center shrink-0">{sendError}</p>
+      )}
+
       <form
         onSubmit={sendMessage}
         className="relative flex items-center gap-2 p-3 bg-surface/80 backdrop-blur-xl border-t border-border shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
@@ -355,14 +404,17 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
           ref={inputRef}
           type="text"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value)
+            if (sendError) setSendError('')
+          }}
           maxLength={MAX_MESSAGE_LENGTH}
           placeholder="Message..."
           className="flex-1 min-w-0 px-4 py-2.5 rounded-xl bg-surface-elevated border border-border text-ink text-sm placeholder:text-ink-subtle focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition"
         />
         <button
           type="submit"
-          disabled={!text.trim()}
+          disabled={!text.trim() || !connected || sending}
           aria-label="Send message"
           className="p-2.5 rounded-xl bg-accent text-white hover:bg-accent-hover active:scale-95 transition disabled:opacity-40 disabled:active:scale-100 cursor-pointer disabled:cursor-not-allowed shrink-0"
         >

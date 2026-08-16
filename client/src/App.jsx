@@ -7,8 +7,11 @@ function App() {
   const [session, setSession] = useState(null)
 
   const handleLeave = () => {
-    // Disconnecting (and reconnecting fresh) reuses the server's existing
-    // disconnect-cleanup path — no new room-leave protocol needed.
+    // Explicit leave: tell the server right away so it doesn't hold this
+    // seat open for the reconnect grace period it uses for ordinary
+    // (unintentional) disconnects. Then reset the transport so the next
+    // room starts from a clean connection.
+    socket.emit('room:leave')
     socket.disconnect()
     socket.connect()
     setSession(null)

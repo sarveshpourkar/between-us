@@ -28,8 +28,19 @@ const MAX_NAME_LENGTH = 30
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const ROOM_CODE_LENGTH = 6
 
-// roomCode -> Map<socket.id, name>
+// How long a disconnected participant's seat stays reserved, waiting for
+// them to reconnect (brief wifi drop, phone lock, host cold start), before
+// we treat it as a genuine departure and tell the peer. Socket.IO mints a
+// new socket.id on every reconnect, so without this grace window a single
+// transient drop would immediately (and wrongly) evict the participant.
+const RECONNECT_GRACE_MS = 20_000
+
+// roomCode -> Map<clientId, { name, socketId, connected, leaveTimer }>
+// Keyed by clientId (a stable per-tab id supplied by the client) rather
+// than socket.id, so a reconnecting client can be reunited with its seat.
 const rooms = new Map()
+// clientId -> roomCode, kept in sync with `rooms` for O(1) reconnect lookups.
+const clientRooms = new Map()
 
 function generateRoomCode() {
   let code
@@ -47,26 +58,82 @@ function sanitizeName(rawName) {
   return name || null
 }
 
-function leaveCurrentRoom(socket) {
-  const roomCode = socket.data.roomCode
-  if (!roomCode) return
+// A stable identity for this browser tab, independent of the transport-level
+// socket.id (which changes on every reconnect). Falls back to socket.id for
+// any client that doesn't send one, which just forfeits reconnect continuity
+// rather than breaking.
+function getClientId(socket) {
+  const raw = socket.handshake.auth?.clientId
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : socket.id
+}
 
-  const name = socket.data.name
-  socket.leave(roomCode)
-  socket.data.roomCode = undefined
+function otherParticipant(participants, clientId) {
+  for (const [id, participant] of participants) {
+    if (id !== clientId) return participant
+  }
+  return null
+}
 
+// Actually removes a participant from a room and notifies whoever is left.
+// Used both for explicit leaves and for grace-period expiry after a
+// disconnect that was never reclaimed by a reconnect.
+function finalizeLeave(roomCode, clientId) {
   const participants = rooms.get(roomCode)
   if (!participants) return
+  const participant = participants.get(clientId)
+  if (!participant) return
 
-  participants.delete(socket.id)
+  if (participant.leaveTimer) clearTimeout(participant.leaveTimer)
+  participants.delete(clientId)
+  clientRooms.delete(clientId)
+
   if (participants.size === 0) {
     rooms.delete(roomCode)
   } else {
-    socket.to(roomCode).emit('room:participant-left', { name })
+    io.to(roomCode).emit('room:participant-left', { name: participant.name })
   }
 }
 
+function leaveCurrentRoomImmediately(socket) {
+  const roomCode = socket.data.roomCode
+  const clientId = socket.data.clientId
+  if (!roomCode || !clientId) return
+
+  socket.leave(roomCode)
+  socket.data.roomCode = undefined
+  finalizeLeave(roomCode, clientId)
+}
+
 io.on('connection', (socket) => {
+  const clientId = getClientId(socket)
+  socket.data.clientId = clientId
+
+  // Reconnection: if this tab already holds a seat in a room from before
+  // the transport dropped, silently reattach this new socket to it instead
+  // of treating the visitor as a stranger who was never in the room.
+  const existingRoomCode = clientRooms.get(clientId)
+  const existingParticipants = existingRoomCode ? rooms.get(existingRoomCode) : null
+  const existingParticipant = existingParticipants?.get(clientId)
+
+  if (existingRoomCode && existingParticipant) {
+    if (existingParticipant.leaveTimer) {
+      clearTimeout(existingParticipant.leaveTimer)
+      existingParticipant.leaveTimer = null
+    }
+    existingParticipant.socketId = socket.id
+    existingParticipant.connected = true
+
+    socket.join(existingRoomCode)
+    socket.data.roomCode = existingRoomCode
+    socket.data.name = existingParticipant.name
+
+    const peer = otherParticipant(existingParticipants, clientId)
+    socket.emit('room:synced', {
+      roomCode: existingRoomCode,
+      peerName: peer?.name ?? null,
+    })
+  }
+
   socket.on('room:create', (name, callback) => {
     const validName = sanitizeName(name)
     if (!validName) {
@@ -75,7 +142,11 @@ io.on('connection', (socket) => {
     }
 
     const roomCode = generateRoomCode()
-    rooms.set(roomCode, new Map([[socket.id, validName]]))
+    rooms.set(
+      roomCode,
+      new Map([[clientId, { name: validName, socketId: socket.id, connected: true, leaveTimer: null }]])
+    )
+    clientRooms.set(clientId, roomCode)
     socket.join(roomCode)
     socket.data.roomCode = roomCode
     socket.data.name = validName
@@ -96,24 +167,32 @@ io.on('connection', (socket) => {
       callback({ ok: false, error: 'Room not found. Check the code and try again.' })
       return
     }
-    if (participants.size >= MAX_PARTICIPANTS) {
+    if (participants.size >= MAX_PARTICIPANTS && !participants.has(clientId)) {
       callback({ ok: false, error: 'This room is already full.' })
       return
     }
 
-    const peerName = participants.values().next().value ?? null
+    const peer = otherParticipant(participants, clientId)
 
-    participants.set(socket.id, validName)
+    participants.set(clientId, { name: validName, socketId: socket.id, connected: true, leaveTimer: null })
+    clientRooms.set(clientId, code)
     socket.join(code)
     socket.data.roomCode = code
     socket.data.name = validName
     socket.to(code).emit('room:participant-joined', { name: validName })
-    callback({ ok: true, roomCode: code, peerName })
+    callback({ ok: true, roomCode: code, peerName: peer?.name ?? null })
+  })
+
+  // Explicit "leave room" action — cleans up immediately rather than
+  // waiting out the reconnect grace period used for ordinary disconnects.
+  socket.on('room:leave', (callback) => {
+    leaveCurrentRoomImmediately(socket)
+    callback?.({ ok: true })
   })
 
   socket.on('message:send', (text, callback) => {
     const roomCode = socket.data.roomCode
-    if (!roomCode) {
+    if (!roomCode || !rooms.get(roomCode)?.has(clientId)) {
       callback?.({ ok: false, error: 'You are not in a room.' })
       return
     }
@@ -141,7 +220,20 @@ io.on('connection', (socket) => {
   })
 
   socket.on('disconnect', () => {
-    leaveCurrentRoom(socket)
+    const roomCode = socket.data.roomCode
+    if (!roomCode) return
+
+    const participants = rooms.get(roomCode)
+    const participant = participants?.get(clientId)
+    // Only this socket's own (still-current) seat should start a grace
+    // timer — if a newer socket for the same clientId already reconnected
+    // and took over the seat, socketId won't match and there's nothing to do.
+    if (!participant || participant.socketId !== socket.id) return
+
+    participant.connected = false
+    participant.leaveTimer = setTimeout(() => {
+      finalizeLeave(roomCode, clientId)
+    }, RECONNECT_GRACE_MS)
   })
 })
 
