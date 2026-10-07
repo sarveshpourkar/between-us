@@ -114,17 +114,110 @@ function CloseIcon() {
   )
 }
 
+function PencilIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  )
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+      <path d="M3 6h18" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+    </svg>
+  )
+}
+
+// Compact 12-hour local time, e.g. "8:42 PM". The locale is pinned so the
+// format is the same everywhere; the time zone is still the viewer's own.
+function formatMessageTime(timestamp) {
+  return new Date(timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+}
+
 function truncateText(text, maxLength = 140) {
   const trimmed = text.trim()
   if (trimmed.length <= maxLength) return trimmed
   return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`
 }
 
-function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
-  const [messages, setMessages] = useState(() =>
-    initialPeerName ? [systemMessage('You joined the room.')] : []
-  )
+// Converts the server's presence payload into client state. `lastSeen` is
+// re-based onto the local clock using the server's own timestamp, so clock
+// skew between server and client doesn't skew "last seen".
+function toPresence(raw) {
+  if (!raw) return { online: true, lastSeen: null }
+  if (raw.connected) return { online: true, lastSeen: null }
+  const age = raw.lastSeen && raw.serverTime ? Math.max(0, raw.serverTime - raw.lastSeen) : 0
+  return { online: false, lastSeen: Date.now() - age }
+}
+
+function formatLastSeen(lastSeen, now) {
+  if (!lastSeen) return 'Offline'
+  const seconds = Math.max(0, Math.floor((now - lastSeen) / 1000))
+  if (seconds < 60) return `Last seen ${seconds} second${seconds === 1 ? '' : 's'} ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `Last seen ${minutes} minute${minutes === 1 ? '' : 's'} ago`
+  const hours = Math.floor(minutes / 60)
+  return `Last seen ${hours} hour${hours === 1 ? '' : 's'} ago`
+}
+
+// Stored messages arrive from the server already carrying `mine`; they render
+// exactly like live ones.
+function fromHistory(messages) {
+  return (messages ?? []).map((message) => ({ ...message, kind: 'message' }))
+}
+
+// Combines what's on screen with server history, de-duplicated by id and in
+// time order (the sort is stable, so equal timestamps keep their order).
+// History wins for messages in both, so edits/deletes that happened while we
+// were disconnected are picked up.
+function mergeMessages(current, history) {
+  const byId = new Map(current.map((m) => [m.id, m]))
+  for (const m of history) byId.set(m.id, m)
+  return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp)
+}
+
+// Soft delete in place: the bubble keeps its id/position but loses its text
+// and reply data, and replies quoting it lose the quoted text (an empty
+// quote renders as "This message was deleted").
+function markDeleted(messages, messageId) {
+  return messages.map((m) => {
+    if (m.id === messageId) return { ...m, deleted: true, text: '', replyTo: null }
+    if (m.replyTo?.messageId === messageId) return { ...m, replyTo: { ...m.replyTo, text: '' } }
+    return m
+  })
+}
+
+function lastPeerMessageId(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].kind === 'message' && !messages[i].mine) return messages[i].id
+  }
+  return null
+}
+
+function Chat({
+  roomCode,
+  peerName: initialPeerName,
+  peerPresence: initialPeerPresence,
+  peerLastReadMessageId: initialPeerLastReadMessageId,
+  messages: initialMessages,
+  restored,
+  onLeave,
+}) {
+  const [messages, setMessages] = useState(() => {
+    const history = fromHistory(initialMessages)
+    if (restored) return [...history, systemMessage('Reconnected.')]
+    return initialPeerName ? [...history, systemMessage('You joined the room.')] : history
+  })
   const [peerName, setPeerName] = useState(initialPeerName)
+  // { online, lastSeen } — real presence from the server's `presence:update`.
+  const [peerPresence, setPeerPresence] = useState(() => toPresence(initialPeerPresence))
+  // Ticks while the peer is offline so "Last seen X ago" stays current.
+  const [now, setNow] = useState(() => Date.now())
   const [text, setText] = useState('')
   const [connected, setConnected] = useState(socket.connected)
   const [reconnecting, setReconnecting] = useState(false)
@@ -134,13 +227,16 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   // The id of the most recent own message the peer has read, per the
   // server's `message:seen` / `room:synced` — drives the "Seen" indicator.
-  const [peerReadMessageId, setPeerReadMessageId] = useState(null)
+  const [peerReadMessageId, setPeerReadMessageId] = useState(initialPeerLastReadMessageId ?? null)
   // Whether the peer currently has a `typing:start` in flight (no matching
   // `typing:stop` yet).
   const [peerTyping, setPeerTyping] = useState(false)
   // The message currently being replied to (composer state), or null.
   // { messageId, senderName, displayName, text }
   const [replyingTo, setReplyingTo] = useState(null)
+  // The own message currently being edited in the composer, or null.
+  // { messageId, originalText }
+  const [editing, setEditing] = useState(null)
   // Briefly highlights a message bubble after scrolling to it (see
   // scrollToMessage), so jumping to the original of a reply is visible.
   const [highlightedMessageId, setHighlightedMessageId] = useState(null)
@@ -150,7 +246,7 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   // The most recent peer (non-own) message id seen in this session, and the
   // last one we've already told the server we've read — used to mark
   // messages read as they're viewed, without re-sending for the same id.
-  const latestPeerMessageIdRef = useRef(null)
+  const latestPeerMessageIdRef = useRef(lastPeerMessageId(fromHistory(initialMessages)))
   const lastReadSentRef = useRef(null)
   // Our own typing state: whether we've told the server we're typing
   // (without a matching stop yet), and the pending inactivity timer that
@@ -182,7 +278,8 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
     }
 
     const handleReceive = (message) => {
-      setMessages((prev) => [...prev, { ...message, kind: 'message' }])
+      // Ignore a message already on screen (e.g. also delivered via history).
+      setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, { ...message, kind: 'message' }]))
       latestPeerMessageIdRef.current = message.id
       // Only counts as "seen" if the chat is actually the visible tab right
       // now; otherwise the visibilitychange listener below catches up once
@@ -200,6 +297,7 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
 
     const handleParticipantJoined = ({ name }) => {
       setPeerName(name)
+      setPeerPresence({ online: true, lastSeen: null })
       setMessages((prev) => [...prev, systemMessage(`${name} joined the room.`)])
     }
 
@@ -214,15 +312,49 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
       setPeerReadMessageId(messageId)
     }
 
+    const handlePresence = (raw) => {
+      setPeerPresence(toPresence(raw))
+      setNow(Date.now())
+    }
+
+    // The peer edited or deleted one of their messages.
+    const handleEdited = ({ messageId, text }) => {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, text, edited: true } : m)))
+    }
+    const handleDeleted = ({ messageId }) => {
+      setMessages((prev) => markDeleted(prev, messageId))
+      // Can't keep replying to something that no longer exists.
+      setReplyingTo((prev) => (prev?.messageId === messageId ? null : prev))
+    }
+
     const handleTypingStart = () => setPeerTyping(true)
     const handleTypingStop = () => setPeerTyping(false)
 
     // Fired only after a genuine reconnect where the server reattached us
     // to our existing room seat (see server's `room:synced`). Never fires
     // on the very first connection, since no room session exists yet then.
-    const handleSynced = ({ peerName: syncedPeerName, peerLastReadMessageId }) => {
+    const handleSynced = ({
+      peerName: syncedPeerName,
+      peerLastReadMessageId,
+      peerPresence: syncedPresence,
+      messages: syncedMessages,
+    }) => {
       setPeerName(syncedPeerName)
+      // Our own connection gap means any presence we had is stale.
+      setPeerPresence(toPresence(syncedPresence))
+      setNow(Date.now())
       if (peerLastReadMessageId) setPeerReadMessageId(peerLastReadMessageId)
+      // Pull in anything sent while we were disconnected, then mark it read
+      // if we're looking at the chat.
+      const history = fromHistory(syncedMessages)
+      if (history.length > 0) {
+        setMessages((prev) => mergeMessages(prev, history))
+        const latestPeerId = lastPeerMessageId(history)
+        if (latestPeerId) {
+          latestPeerMessageIdRef.current = latestPeerId
+          handleVisibilityChange()
+        }
+      }
       setMessages((prev) => [...prev, systemMessage('Reconnected.')])
     }
 
@@ -232,12 +364,18 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
     socket.io.on('reconnect_failed', handleReconnectFailed)
     socket.on('message:receive', handleReceive)
     socket.on('message:seen', handleSeen)
+    socket.on('message:edited', handleEdited)
+    socket.on('message:deleted', handleDeleted)
     socket.on('typing:start', handleTypingStart)
     socket.on('typing:stop', handleTypingStop)
     socket.on('room:participant-joined', handleParticipantJoined)
     socket.on('room:participant-left', handleParticipantLeft)
     socket.on('room:synced', handleSynced)
+    socket.on('presence:update', handlePresence)
     document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    // Restored/joined history may already contain unread peer messages.
+    handleVisibilityChange()
 
     return () => {
       socket.off('connect', handleConnect)
@@ -246,14 +384,23 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
       socket.io.off('reconnect_failed', handleReconnectFailed)
       socket.off('message:receive', handleReceive)
       socket.off('message:seen', handleSeen)
+      socket.off('message:edited', handleEdited)
+      socket.off('message:deleted', handleDeleted)
       socket.off('typing:start', handleTypingStart)
       socket.off('typing:stop', handleTypingStop)
       socket.off('room:participant-joined', handleParticipantJoined)
       socket.off('room:participant-left', handleParticipantLeft)
       socket.off('room:synced', handleSynced)
+      socket.off('presence:update', handlePresence)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [])
+
+  useEffect(() => {
+    if (!peerName || peerPresence.online) return
+    const id = setInterval(() => setNow(Date.now()), 5000)
+    return () => clearInterval(id)
+  }, [peerName, peerPresence.online])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -305,7 +452,9 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   // replied to (callers only pass real chat messages, but this guards
   // against a stray click anyway).
   const startReply = (message) => {
-    if (message.kind !== 'message') return
+    if (message.kind !== 'message' || message.deleted) return
+    // Replying and editing are mutually exclusive composer states.
+    if (editing) cancelEdit()
     setReplyingTo({
       messageId: message.id,
       senderName: message.senderName,
@@ -318,6 +467,46 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
   }
 
   const cancelReply = () => setReplyingTo(null)
+
+  // Loads one of our own messages into the composer for editing.
+  const startEdit = (message) => {
+    if (message.kind !== 'message' || !message.mine || message.deleted) return
+    setReplyingTo(null)
+    setSendError('')
+    setEditing({ messageId: message.id, originalText: message.text })
+    setText(message.text)
+    inputRef.current?.focus()
+  }
+
+  const cancelEdit = () => {
+    stopTyping()
+    setEditing(null)
+    setText('')
+    setSendError('')
+  }
+
+  const deleteMessage = (message) => {
+    if (message.kind !== 'message' || !message.mine || message.deleted) return
+    if (!window.confirm('Delete this message?')) return
+    if (!socket.connected) {
+      setSendError("You're offline — reconnecting…")
+      return
+    }
+    setSendError('')
+
+    socket.timeout(8000).emit('message:delete', { messageId: message.id }, (err, res) => {
+      if (err) {
+        setSendError('Message failed to delete. Check your connection and try again.')
+        return
+      }
+      if (!res.ok) {
+        setSendError(res.error || 'Message failed to delete.')
+        return
+      }
+      setMessages((prev) => markDeleted(prev, message.id))
+      if (editing?.messageId === message.id) cancelEdit()
+    })
+  }
 
   // Scrolls to a message still present in the current session's list and
   // briefly highlights it. No-ops (never throws) if it isn't there —
@@ -370,10 +559,51 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
     })
   }
 
+  // Saves the composer text over the message being edited (same id and
+  // timestamp — the server updates it in place and tells the peer).
+  const submitEdit = (trimmed) => {
+    if (trimmed === editing.originalText) {
+      cancelEdit()
+      return
+    }
+    if (!socket.connected) {
+      setSendError("You're offline — reconnecting…")
+      return
+    }
+
+    stopTyping()
+    setSending(true)
+    setSendError('')
+    const { messageId } = editing
+
+    socket.timeout(8000).emit('message:edit', { messageId, text: trimmed }, (err, res) => {
+      setSending(false)
+
+      if (err) {
+        setSendError('Edit failed to save. Check your connection and try again.')
+        return
+      }
+      if (!res.ok) {
+        setSendError(res.error || 'Edit failed to save.')
+        return
+      }
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, text: res.message.text, edited: m.edited || res.message.edited } : m))
+      )
+      setEditing(null)
+      setText('')
+    })
+  }
+
   const sendMessage = (e) => {
     e.preventDefault()
     const trimmed = text.trim()
     if (!trimmed || sending) return
+
+    if (editing) {
+      submitEdit(trimmed)
+      return
+    }
 
     // Sending counts as "done typing" immediately, regardless of the
     // inactivity timer still pending.
@@ -440,10 +670,23 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
             {peerName ? (
               <>
                 <p className="font-medium text-ink text-sm truncate">{peerName}</p>
-                <p className="flex items-center gap-1 text-[11px] text-ink-muted">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  Online
-                </p>
+                {!connected ? (
+                  // We can't know the peer's state while our own link is down.
+                  <p className="flex items-center gap-1 text-[11px] text-ink-muted">
+                    <span className="h-1.5 w-1.5 rounded-full bg-zinc-500" />
+                    Reconnecting…
+                  </p>
+                ) : peerPresence.online ? (
+                  <p className="flex items-center gap-1 text-[11px] text-ink-muted">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Online
+                  </p>
+                ) : (
+                  <p className="flex items-center gap-1 text-[11px] text-ink-muted">
+                    <span className="h-1.5 w-1.5 rounded-full bg-zinc-500" />
+                    Offline · {formatLastSeen(peerPresence.lastSeen, now)}
+                  </p>
+                )}
               </>
             ) : (
               <p className="text-sm text-ink-muted italic truncate">Waiting for someone to join…</p>
@@ -517,7 +760,7 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
                   </div>
                 )}
                 <div className={`group flex items-end gap-1 ${m.mine ? 'justify-end' : 'justify-start'}`}>
-                  {!m.mine && (
+                  {!m.mine && !m.deleted && (
                     <button type="button" onClick={() => startReply(m)} aria-label="Reply" className={replyButtonClasses}>
                       <ReplyIcon />
                     </button>
@@ -542,21 +785,30 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
                         <p className={`text-[10px] font-medium ${m.mine ? 'text-white/80' : 'text-accent'}`}>
                           {m.replyTo.senderName}
                         </p>
-                        <p className={`text-xs truncate ${m.mine ? 'text-white/70' : 'text-ink-muted'}`}>
-                          {m.replyTo.text}
+                        <p className={`text-xs truncate ${m.replyTo.text ? '' : 'italic '}${m.mine ? 'text-white/70' : 'text-ink-muted'}`}>
+                          {m.replyTo.text || 'This message was deleted'}
                         </p>
                       </button>
                     )}
-                    <p>{m.text}</p>
+                    {m.deleted ? <p className="italic opacity-70">This message was deleted</p> : <p>{m.text}</p>}
                     <p className={`flex items-center gap-1 text-[10px] mt-1 ${m.mine ? 'text-white/60' : 'text-ink-subtle'}`}>
-                      <span>{new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span>{formatMessageTime(m.timestamp)}</span>
+                      {m.edited && !m.deleted && <span>· edited</span>}
                       {m.mine && m.id === peerReadMessageId && <span aria-label="Seen">· Seen</span>}
                     </p>
                   </div>
-                  {m.mine && (
-                    <button type="button" onClick={() => startReply(m)} aria-label="Reply" className={replyButtonClasses}>
-                      <ReplyIcon />
-                    </button>
+                  {m.mine && !m.deleted && (
+                    <div className="flex items-center shrink-0">
+                      <button type="button" onClick={() => startReply(m)} aria-label="Reply" className={replyButtonClasses}>
+                        <ReplyIcon />
+                      </button>
+                      <button type="button" onClick={() => startEdit(m)} aria-label="Edit message" className={replyButtonClasses}>
+                        <PencilIcon />
+                      </button>
+                      <button type="button" onClick={() => deleteMessage(m)} aria-label="Delete message" className={`${replyButtonClasses} hover:text-red-400`}>
+                        <TrashIcon />
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -574,6 +826,23 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
 
       {sendError && (
         <p className="px-3 sm:px-4 pt-2 text-xs text-red-400 text-center shrink-0">{sendError}</p>
+      )}
+
+      {editing && (
+        <div className="flex items-center gap-2 px-3 sm:px-4 pt-2 shrink-0">
+          <div className="flex-1 min-w-0 pl-2.5 pr-2 py-1.5 rounded-lg bg-surface-elevated border border-border border-l-2 border-l-accent">
+            <p className="text-[11px] font-medium text-accent">Editing message</p>
+            <p className="text-xs text-ink-muted truncate">{editing.originalText}</p>
+          </div>
+          <button
+            type="button"
+            onClick={cancelEdit}
+            aria-label="Cancel editing"
+            className="px-2.5 py-1.5 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-white/5 transition cursor-pointer shrink-0"
+          >
+            Cancel
+          </button>
+        </div>
       )}
 
       {replyingTo && (
@@ -636,6 +905,9 @@ function Chat({ roomCode, peerName: initialPeerName, onLeave }) {
           type="text"
           value={text}
           onChange={(e) => handleTextChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && editing) cancelEdit()
+          }}
           maxLength={MAX_MESSAGE_LENGTH}
           placeholder="Message..."
           className="flex-1 min-w-0 px-4 py-2.5 rounded-xl bg-surface-elevated border border-border text-ink text-sm placeholder:text-ink-subtle focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition"

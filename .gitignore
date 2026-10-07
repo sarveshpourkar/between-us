@@ -1,4 +1,10 @@
 node_modules/
+
+# Local SQLite database (and its WAL/SHM sidecar files)
+server/data/
+*.db
+*.db-wal
+*.db-shm
 dist/
 
 .env

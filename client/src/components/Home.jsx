@@ -4,10 +4,10 @@ import wallpaperUrl from '../assets/home-wallpaper.svg'
 
 const NAME_MAX_LENGTH = 30
 
-function Home({ onJoined }) {
+function Home({ onJoined, notice = '' }) {
   const [name, setName] = useState('')
   const [joinCode, setJoinCode] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(notice)
   const [loading, setLoading] = useState(false)
 
   const trimmedName = name.trim()
@@ -20,7 +20,7 @@ function Home({ onJoined }) {
     socket.emit('room:create', trimmedName, (res) => {
       setLoading(false)
       if (res.ok) {
-        onJoined({ roomCode: res.roomCode, peerName: null })
+        onJoined({ roomCode: res.roomCode, name: trimmedName, peerName: null })
       } else {
         setError(res.error || 'Could not create room.')
       }
@@ -35,7 +35,7 @@ function Home({ onJoined }) {
     socket.emit('room:join', { roomCode: joinCode.trim(), name: trimmedName }, (res) => {
       setLoading(false)
       if (res.ok) {
-        onJoined({ roomCode: res.roomCode, peerName: res.peerName ?? null })
+        onJoined({ roomCode: res.roomCode, name: trimmedName, peerName: res.peerName ?? null, peerPresence: res.peerPresence ?? null, peerLastReadMessageId: res.peerLastReadMessageId ?? null, messages: res.messages ?? [] })
       } else {
         setError(res.error || 'Could not join room.')
       }
